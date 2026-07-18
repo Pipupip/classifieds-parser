@@ -1,96 +1,20 @@
-"""
-
-УНИВЕРСАЛЬНЫЙ ШАБЛОН ПАРСЕРА ОБЪЯВЛЕНИЙ С УВЕДОМЛЕНИЕМ В TELEGRAM
-
-Как использовать:
-1. Укажите BOT_TOKEN и CHAT_ID.
-2. Укажите URL целевого сайта.
-3. Настройте CSS-селекторы / классы для заголовка, цены и ссылки.
-4. Запустите скрипт: python parser.py
-
-Скрипт каждые N секунд проверяет новые объявления и отправляет уведомления в Telegram.
-"""
-
-import json
-import sqlite3
-import time
-import os
+import logging
 from datetime import datetime
 
 import requests
 from bs4 import BeautifulSoup
 
-# ─── НАСТРОЙКИ ─────────────────────────────────────────────
-BOT_TOKEN = "YOUR_BOT_TOKEN_HERE"
-CHAT_ID = "YOUR_CHAT_ID_HERE"
+from config import (
+    TARGET_URL, CLASS_TITLE, CLASS_PRICE, CLASS_LINK_PARENT, CLASS_CONTAINER,
+    TAG_TITLE, TAG_PRICE, TAG_CONTAINER,
+    SELECTOR_TITLE, SELECTOR_PRICE, SELECTOR_LINK, SELECTOR_CONTAINER,
+    USE_CSS_SELECTORS, BOT_TOKEN, CHAT_ID,
+)
 
-# URL страницы, которую парсим
-TARGET_URL = "https://example.com/board"
-
-# Интервал проверки (в секундах)
-CHECK_INTERVAL = 300  # 5 минут
-
-# CSS-классы элементов на сайте (настройте под свой сайт)
-CLASS_TITLE = "post__title"           # класс заголовка объявления
-CLASS_PRICE = "post__price"           # класс цены
-CLASS_LINK_PARENT = "post__link"      # класс родительской ссылки
-CLASS_CONTAINER = "post"              # класс контейнера каждого объявления
-
-# HTML-теги (если нужны не div)
-TAG_TITLE = "a"
-TAG_PRICE = "span"
-TAG_CONTAINER = "div"
-
-# Селекторы (альтернатива классам — полный CSS-селектор)
-# Если CLASS_* не сработают, укажите селекторы ниже:
-SELECTOR_TITLE = "a.post__title"
-SELECTOR_PRICE = "span.post__price"
-SELECTOR_LINK = "a.post__link"
-SELECTOR_CONTAINER = "div.post"
-
-# Если True — использует SELECTOR_*, иначе CLASS_*
-USE_CSS_SELECTORS = False
-
-# ─── БАЗА ДАННЫХ ───────────────────────────────────────────
-DB_PATH = os.path.join(os.path.dirname(__file__), "parsed_items.db")
+logger = logging.getLogger(__name__)
 
 
-def init_db():
-    conn = sqlite3.connect(DB_PATH)
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS seen (
-            id TEXT PRIMARY KEY,
-            title TEXT,
-            price TEXT,
-            link TEXT,
-            seen_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-    """)
-    conn.commit()
-    conn.close()
-
-
-def is_seen(item_id: str) -> bool:
-    conn = sqlite3.connect(DB_PATH)
-    cur = conn.execute("SELECT 1 FROM seen WHERE id = ?", (item_id,))
-    result = cur.fetchone() is not None
-    conn.close()
-    return result
-
-
-def mark_seen(item_id: str, title: str, price: str, link: str):
-    conn = sqlite3.connect(DB_PATH)
-    conn.execute(
-        "INSERT OR IGNORE INTO seen (id, title, price, link) VALUES (?, ?, ?, ?)",
-        (item_id, title, price, link),
-    )
-    conn.commit()
-    conn.close()
-
-
-# ─── ПАРСИНГ ───────────────────────────────────────────────
 def parse_page() -> list[dict]:
-    """Возвращает список объявлений: [{id, title, price, link}, ...]"""
     try:
         response = requests.get(TARGET_URL, headers={
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
@@ -98,7 +22,7 @@ def parse_page() -> list[dict]:
         }, timeout=15)
         response.raise_for_status()
     except requests.RequestException as e:
-        print(f"[{datetime.now()}] Ошибка запроса: {e}")
+        logger.error(f"Ошибка запроса: {e}")
         return []
 
     soup = BeautifulSoup(response.text, "html.parser")
@@ -139,13 +63,12 @@ def parse_page() -> list[dict]:
                 "link": link,
             })
         except Exception as e:
-            print(f"[{datetime.now()}] Ошибка парсинга элемента: {e}")
+            logger.error(f"Ошибка парсинга элемента: {e}")
             continue
 
     return items
 
 
-# ─── УВЕДОМЛЕНИЕ В TELEGRAM ───────────────────────────────
 def send_telegram(item: dict):
     text = (
         f"🚨 <b>Новое объявление!</b>\n\n"
@@ -162,33 +85,6 @@ def send_telegram(item: dict):
             "disable_web_page_preview": False,
         }, timeout=10)
         resp.raise_for_status()
-        print(f"[{datetime.now()}] Отправлено: {item['title']}")
+        logger.info(f"Отправлено: {item['title']}")
     except requests.RequestException as e:
-        print(f"[{datetime.now()}] Ошибка отправки в Telegram: {e}")
-
-
-# ─── ГЛАВНЫЙ ЦИКЛ ──────────────────────────────────────────
-def main():
-    print(f"[{datetime.now()}] Парсер запущен. Интервал: {CHECK_INTERVAL}с")
-    init_db()
-
-    while True:
-        items = parse_page()
-        if not items:
-            print(f"[{datetime.now()}] Нет данных или ошибка парсинга.")
-            time.sleep(CHECK_INTERVAL)
-            continue
-
-        new_found = 0
-        for item in items:
-            if not is_seen(item["id"]):
-                mark_seen(item["id"], item["title"], item["price"], item["link"])
-                send_telegram(item)
-                new_found += 1
-
-        print(f"[{datetime.now()}] Проверено {len(items)} объявлений. Новых: {new_found}")
-        time.sleep(CHECK_INTERVAL)
-
-
-if __name__ == "__main__":
-    main()
+        logger.error(f"Ошибка отправки в Telegram: {e}")
